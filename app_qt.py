@@ -60,11 +60,7 @@ steam_api.SteamAPI_ISteamClient_GetISteamFriends.argtypes = [
 ]
 steam_api.SteamAPI_ISteamClient_GetISteamFriends.restype = ctypes.c_void_p
 
-# --- Методы Matchmaking / Friends ---
-steam_api.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-steam_api.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.restype = ctypes.c_int
-steam_api.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int]
-steam_api.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex.restype = ctypes.c_uint64
+# --- Методы Matchmaking (только рабочие) ---
 steam_api.SteamAPI_ISteamMatchmaking_JoinLobby.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
 steam_api.SteamAPI_ISteamMatchmaking_JoinLobby.restype = ctypes.c_uint64
 steam_api.SteamAPI_ISteamMatchmaking_LeaveLobby.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
@@ -72,8 +68,16 @@ steam_api.SteamAPI_ISteamMatchmaking_LeaveLobby.restype = None
 steam_api.SteamAPI_ISteamMatchmaking_RequestLobbyData.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
 steam_api.SteamAPI_ISteamMatchmaking_RequestLobbyData.restype = ctypes.c_bool
 
-steam_api.SteamAPI_ISteamFriends_GetFriendPersonaName.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-steam_api.SteamAPI_ISteamFriends_GetFriendPersonaName.restype = ctypes.c_char_p
+steam_api.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+steam_api.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.restype = ctypes.c_int
+
+steam_api.SteamAPI_ISteamMatchmaking_GetLobbyOwner.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+steam_api.SteamAPI_ISteamMatchmaking_GetLobbyOwner.restype = ctypes.c_uint64
+
+steam_api.SteamAPI_ISteamMatchmaking_GetLobbyData.argtypes = [
+    ctypes.c_void_p, ctypes.c_uint64, ctypes.c_char_p
+]
+steam_api.SteamAPI_ISteamMatchmaking_GetLobbyData.restype = ctypes.c_char_p
 
 
 class SteamWrapper:
@@ -85,34 +89,29 @@ class SteamWrapper:
         pipe = steam_api.SteamAPI_GetHSteamPipe()
         user = steam_api.SteamAPI_GetHSteamUser()
 
-        self.matchmaking = self._get_interface(
-            steam_api.SteamAPI_ISteamClient_GetISteamMatchmaking,
-            client, user, pipe,
-            ["SteamMatchMaking009", "SteamMatchMaking008", "SteamMatchMaking007",
-             "SteamMatchMaking006", "SteamMatchMaking005", "SteamMatchMaking004",
-             "SteamMatchMaking003", "SteamMatchMaking002", "SteamMatchMaking001"]
-        )
-        self.friends = self._get_interface(
-            steam_api.SteamAPI_ISteamClient_GetISteamFriends,
-            client, user, pipe,
-            ["SteamFriends018", "SteamFriends017", "SteamFriends016",
-             "SteamFriends015", "SteamFriends014", "SteamFriends013",
-             "SteamFriends012", "SteamFriends011", "SteamFriends010",
-             "SteamFriends009", "SteamFriends008"]
-        )
+        # Matchmaking — только v009 даёт рабочий указатель на этой DLL
+        self.matchmaking = None
+        for v in ("SteamMatchMaking009",):
+            ptr = steam_api.SteamAPI_ISteamClient_GetISteamMatchmaking(
+                client, user, pipe, v.encode("ascii")
+            )
+            if ptr:
+                self.matchmaking = ptr
+                break
 
         if not self.matchmaking:
             raise RuntimeError("Не удалось получить ISteamMatchmaking")
-        if not self.friends:
-            raise RuntimeError("Не удалось получить ISteamFriends")
 
-    @staticmethod
-    def _get_interface(getter, client, user, pipe, versions):
-        for v in versions:
-            ptr = getter(client, user, pipe, v.encode("ascii"))
+        # Friends — интерфейс получаем для возможных будущих нужд,
+        # но методы GetFriendPersonaName / GetPersonaName в этой DLL не работают
+        self.friends = None
+        for v in ("SteamFriends018",):
+            ptr = steam_api.SteamAPI_ISteamClient_GetISteamFriends(
+                client, user, pipe, v.encode("ascii")
+            )
             if ptr:
-                return ptr
-        return None
+                self.friends = ptr
+                break
 
     def JoinLobby(self, lobby_id):
         steam_api.SteamAPI_ISteamMatchmaking_JoinLobby(self.matchmaking, lobby_id)
@@ -126,12 +125,13 @@ class SteamWrapper:
     def GetNumLobbyMembers(self, lobby_id):
         return steam_api.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(self.matchmaking, lobby_id)
 
-    def GetLobbyMemberByIndex(self, lobby_id, i):
-        return steam_api.SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(self.matchmaking, lobby_id, i)
+    def GetLobbyOwner(self, lobby_id):
+        return steam_api.SteamAPI_ISteamMatchmaking_GetLobbyOwner(self.matchmaking, lobby_id)
 
-    def GetFriendPersonaName(self, member_id):
-        p = steam_api.SteamAPI_ISteamFriends_GetFriendPersonaName(self.friends, member_id)
-        return p.decode("utf-8") if p else "<unknown>"
+    def GetLobbyData(self, lobby_id, key: bytes):
+        return steam_api.SteamAPI_ISteamMatchmaking_GetLobbyData(
+            self.matchmaking, lobby_id, key
+        )
 
 
 POLL_INTERVAL = 2.0
@@ -169,22 +169,68 @@ def save_note(steamid64, text):
         print(f"[!] Ошибка сохранения: {e}")
 
 
+def parse_members_string(text):
+    """Парсит строку вида 'Name@SteamID, Name@SteamID, ...' -> [(name, steamid), ...]"""
+    result = []
+    for entry in text.split(","):
+        entry = entry.strip()
+        if not entry or "@" not in entry:
+            continue
+        name, sid = entry.rsplit("@", 1)
+        name = name.strip()
+        sid = sid.strip()
+        if not (sid.isdigit() and 17 <= len(sid) <= 20):
+            continue
+        result.append((name, sid))
+    return result
+
+
 def get_lobby_members(steamworks, lobby_id, current_members):
+    """Возвращает список участников. Использует 'Members'/'members' из лобби-данных,
+    потому что GetLobbyMemberByIndex в этой DLL не работает (возвращает 0)."""
     members = []
     try:
-        num = steamworks.GetNumLobbyMembers(lobby_id)
-        for i in range(num):
-            mid = steamworks.GetLobbyMemberByIndex(lobby_id, i)
-            if not mid:
+        data_bytes = None
+        for key in (b"Members", b"members"):
+            try:
+                d = steamworks.GetLobbyData(lobby_id, key)
+                if d:
+                    data_bytes = d
+                    break
+            except Exception:
                 continue
-            sid = str(mid)
+
+        if not data_bytes:
+            # В лобби-данных участников ещё нет; fallback — хост
+            try:
+                owner = steamworks.GetLobbyOwner(lobby_id)
+                if owner:
+                    sid = str(owner)
+                    existing = next((m for m in current_members if m["steamid64"] == sid), None)
+                    if existing:
+                        members.append(existing)
+                    else:
+                        members.append({
+                            "steamid64": sid,
+                            "name": "<host>",
+                            "note": load_note(sid),
+                        })
+            except Exception:
+                pass
+            return members
+
+        text = data_bytes.decode("utf-8", "replace")
+        for name, sid in parse_members_string(text):
             existing = next((m for m in current_members if m["steamid64"] == sid), None)
             if existing:
+                # Обновляем имя, если в данных оно свежее
+                if name and name != existing.get("name"):
+                    existing["name"] = name
                 members.append(existing)
             else:
                 members.append({
                     "steamid64": sid,
-                    "name": steamworks.GetFriendPersonaName(mid),
+                    "name": name or "<unknown>",
                     "note": load_note(sid),
                 })
     except Exception as e:
